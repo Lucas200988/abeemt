@@ -46,28 +46,30 @@ def base(cor):
     return np.array([int(cor[i:i + 2], 16) / 255 for i in (1, 3, 5)])
 
 
-def _rasteriza(T, C, x0, x1, y1, n):
+def _rasteriza(T, C, x0, x1, y1, n, prop=1.0):
     """T -- (F,3,3) com x, y de tela e profundidade. C -- (F,3) cor já sombreada.
 
-    Devolve (rgb, alfa) em n x n. Projeção ortográfica, então a profundidade
-    interpola linearmente na tela — baricêntrica simples basta.
+    Devolve (rgb, alfa) em n*prop linhas por n colunas. Projeção ortográfica,
+    então a profundidade interpola linearmente na tela — baricêntrica simples
+    basta.
     """
     s = n / (x1 - x0)
     px = (T[:, :, 0] - x0) * s
     py = (y1 - T[:, :, 1]) * s
     dz = T[:, :, 2]
 
-    rgb = np.zeros((n, n, 3))
-    alf = np.zeros((n, n))
-    zb = np.full((n, n), -np.inf)
+    nh = max(1, int(round(n * prop)))
+    rgb = np.zeros((nh, n, 3))
+    alf = np.zeros((nh, n))
+    zb = np.full((nh, n), -np.inf)
 
     lo_x = np.floor(px.min(1)).astype(int)
     hi_x = np.ceil(px.max(1)).astype(int)
     lo_y = np.floor(py.min(1)).astype(int)
     hi_y = np.ceil(py.max(1)).astype(int)
-    dentro = (hi_x >= 0) & (lo_x < n) & (hi_y >= 0) & (lo_y < n)
+    dentro = (hi_x >= 0) & (lo_x < n) & (hi_y >= 0) & (lo_y < nh)
     lo_x = np.clip(lo_x, 0, n - 1); hi_x = np.clip(hi_x, 0, n - 1)
-    lo_y = np.clip(lo_y, 0, n - 1); hi_y = np.clip(hi_y, 0, n - 1)
+    lo_y = np.clip(lo_y, 0, nh - 1); hi_y = np.clip(hi_y, 0, nh - 1)
 
     for i in np.nonzero(dentro)[0]:
         ix0, ix1, iy0, iy1 = lo_x[i], hi_x[i], lo_y[i], hi_y[i]
@@ -103,10 +105,11 @@ def _reduz(rgb, alf, ss):
     com o fundo de verdade, em vez de puxar preto de pixel vazio."""
     if ss == 1:
         return np.dstack([rgb, alf])
-    n = rgb.shape[0] // ss
-    a = alf.reshape(n, ss, n, ss).mean((1, 3))
-    p = (rgb * alf[:, :, None]).reshape(n, ss, n, ss, 3).mean((1, 3))
-    out = np.zeros((n, n, 4))
+    h, w = rgb.shape[0] // ss, rgb.shape[1] // ss
+    rgb, alf = rgb[:h * ss, :w * ss], alf[:h * ss, :w * ss]
+    a = alf.reshape(h, ss, w, ss).mean((1, 3))
+    p = (rgb * alf[:, :, None]).reshape(h, ss, w, ss, 3).mean((1, 3))
+    out = np.zeros((h, w, 4))
     nz = a > 0
     out[..., :3][nz] = p[nz] / a[nz][:, None]
     out[..., 3] = a
@@ -114,12 +117,17 @@ def _reduz(rgb, alf, ss):
 
 
 def desenha(ax, pecas, az=-52.0, elev=27.0, luz=(-0.35, -0.72, 0.60), z_up=True,
-            res=800, ss=2):
+            res=800, ss=2, enquadra="quadrado"):
     """pecas -- lista de (malha, cor hex).
 
     az negativo põe a câmera do lado da FRENTE das maquetes: no referencial de
     construção a frente olha para +Z, que depois da rotação vira -Y do mundo.
-    z_up=False para peças que já nascem com a espessura em Z (os chaveiros)."""
+    z_up=False para peças que já nascem com a espessura em Z (os chaveiros).
+
+    enquadra -- "quadrado" abre a mesma janela em X e Y, que é o que faz várias
+    peças de tamanhos diferentes saírem na mesma escala numa folha. "justo"
+    acompanha a proporção da peça: numa plaqueta deitada o quadrado desperdiça
+    metade do painel em margem, e com aspect igual quem encolhe é o eixo."""
     a, e = np.radians(az), np.radians(elev)
     d = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
     r = np.cross([0, 0, 1.0], d); r /= np.linalg.norm(r)
@@ -143,9 +151,12 @@ def desenha(ax, pecas, az=-52.0, elev=27.0, luz=(-0.35, -0.72, 0.60), z_up=True,
 
     v = T[:, :, :2].reshape(-1, 2)
     cx, cy = v[:, 0].mean(), v[:, 1].mean()
-    raio = max(np.ptp(v[:, 0]), np.ptp(v[:, 1])) * 0.62
-    x0, x1, y0, y1 = cx - raio, cx + raio, cy - raio, cy + raio
-    img = _reduz(*_rasteriza(T, C, x0, x1, y1, res * ss), ss)
+    if enquadra == "justo":
+        rx, ry = np.ptp(v[:, 0]) * 0.56, np.ptp(v[:, 1]) * 0.56
+    else:
+        rx = ry = max(np.ptp(v[:, 0]), np.ptp(v[:, 1])) * 0.62
+    x0, x1, y0, y1 = cx - rx, cx + rx, cy - ry, cy + ry
+    img = _reduz(*_rasteriza(T, C, x0, x1, y1, res * ss, (y1 - y0) / (x1 - x0)), ss)
     ax.imshow(img, extent=(x0, x1, y0, y1), origin="upper", interpolation="bilinear")
     ax.set_xlim(x0, x1); ax.set_ylim(y0, y1)
     ax.set_aspect("equal"); ax.axis("off")
